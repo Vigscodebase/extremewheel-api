@@ -50,9 +50,11 @@ const vehicleNoteSchema = new Schema(
     },
     // Fitment, mirroring the staggered front / rear columns of the same sheet
     // (Stagfront / Stagrear and Minoffset... / Minoffsetrear...).
-    // Tire sizes are stored in the sheet's own format: "205 55 16".
-    frontTireSize: { type: String, default: "", trim: true },
-    rearTireSize: { type: String, default: "", trim: true },
+    // Tire sizes are free text, stored as typed (reference only, never searched):
+    // "245 35 20", "LT265/70R17", "35 12.50 22" ... Keep maxlength in sync with
+    // TIRE_SIZE_MAX_LENGTH in services/vehicleNoteSaveService.js.
+    frontTireSize: { type: String, default: "", trim: true, maxlength: 30 },
+    rearTireSize: { type: String, default: "", trim: true, maxlength: 30 },
     // Wheel offset (ET) in millimetres; negative values are normal on lifted trucks.
     frontWheelOffset: { type: Number, min: -200, max: 200 },
     rearWheelOffset: { type: Number, min: -200, max: 200 },

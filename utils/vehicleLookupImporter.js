@@ -341,10 +341,9 @@ export async function deleteVehicleLookupOption(kind, value) {
 }
 
 // Which vehicle-note field(s) feed which list when seeding.
+// (Tire sizes / wheel offsets are plain fields now, so they are no longer seeded.)
 const OPTION_SEED_SOURCES = [
   { kind: "submodel", fields: ["submodel"] },
-  { kind: "tire-size", fields: ["frontTireSize", "rearTireSize"] },
-  { kind: "wheel-offset", fields: ["frontWheelOffset", "rearWheelOffset"] },
 ];
 
 /**

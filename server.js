@@ -43,6 +43,7 @@ import { upsertOeTireSize } from "./utils/oeTireSizeService.js";
 import { keysetPage, suggest, pageRoute, parseLimit, cleanQuery, cleanString } from "./utils/pagination.js";
 import { queryTerms } from "./utils/searchTokens.js";
 import { storeImage, uploadRoot } from "./utils/vehicleImageStore.js";
+import { collectImagePaths, deleteUnreferencedImages } from "./utils/vehicleNoteImages.js";
 import { importOeTireSizeWorkbook, buildOeTireSizeWorkbook, fetchAllOeTireSizesForExport } from "./utils/oeTireSizeExcel.js";
 // Background saving for Vehicle Notes (Redis + BullMQ worker + WebSocket).
 import { getQueue, isRedisReady, closeQueue, publishPermissionEvent } from "./config/queue.js";
@@ -1088,6 +1089,8 @@ vehicleNoteRouter.delete("/:id/gallery", requireAuth, requirePermission("vehicle
             { new: true }
         );
         if (!vehicle) return res.status(404).json({ message: "Vehicle not found." });
+        // The photo is gone from this vehicle; remove its file too unless another vehicle still uses it.
+        await deleteUnreferencedImages([image]);
         res.json({ vehicle });
     } catch (err) { next(err); }
 });
@@ -1096,6 +1099,9 @@ vehicleNoteRouter.delete("/:id", requireAuth, requirePermission("vehicle-notes.d
     try {
         const vehicle = await VehicleNote.findByIdAndDelete(req.params.id);
         if (!vehicle) return res.status(404).json({ message: "Vehicle not found." });
+        // Delete the vehicle's photo files too (image, before, after, gallery). A file that
+        // another vehicle still references is kept; this never throws (a leftover file is harmless).
+        await deleteUnreferencedImages([...collectImagePaths(vehicle)]);
         res.json({ success: true });
     } catch (err) { next(err); }
 });

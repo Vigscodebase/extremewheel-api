@@ -5,6 +5,7 @@
 import crypto from "crypto";
 import VehicleNote, { MODIFICATION_OPTIONS } from "../models/VehicleNote.js";
 import { externalizeVehicleImages } from "../utils/vehicleImageStore.js";
+import { deleteUnreferencedImages, removedImagePaths } from "../utils/vehicleNoteImages.js";
 import { modelYearProblem } from "../utils/modelYear.js";
 import { normalizeLookupOptionValue, quickAddVehicleLookupOption } from "../utils/vehicleLookupImporter.js";
 
@@ -52,20 +53,22 @@ export function normalizeSpec(spec) {
 }
 
 
+/** Longest tire size text accepted. Keep in sync with the client (utils/validation.js) and the model. */
+export const TIRE_SIZE_MAX_LENGTH = 30;
+
 /**
- * "205/55R16", "205-55-16", "LT265/70R17" or "205 55 16" -> "205 55 16"
- * (the format used in tblAppGuide-Templatenew.xlsx). Empty -> "".
- * Anything that isn't exactly width / aspect / rim is refused.
+ * Tire size is a free-text, reference-only note (never searched or filtered), so
+ * it is stored as typed: "245 35 20", "245/35R20", "LT265/70R17", "35 12.50 22",
+ * "35x12.50R22" ... Only control characters are dropped and runs of whitespace
+ * are collapsed. undefined = not sent (leave as is), empty -> "".
  */
 export function normalizeTireSize(raw) {
     if (raw === undefined || raw === null) return undefined;
-    const text = String(raw).trim();
-    if (!text) return "";
-    const nums = text.match(/\d+/g) || [];
-    const [w, a, r] = nums.map(Number);
-    const ok = nums.length === 3 && w >= 105 && w <= 495 && a >= 20 && a <= 95 && r >= 10 && r <= 30;
-    if (!ok) throw new SaveError(400, `"${text}" is not a valid tire size. Use width / aspect / rim, e.g. 205 55 16.`);
-    return `${w} ${a} ${r}`;
+    const text = String(raw).replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
+    if (text.length > TIRE_SIZE_MAX_LENGTH) {
+        throw new SaveError(400, `Tire size must be ${TIRE_SIZE_MAX_LENGTH} characters or fewer.`);
+    }
+    return text;
 }
 
 /** Wheel offset in mm. "" / null clears it (null), undefined = not sent. */
@@ -129,16 +132,16 @@ export function pickUser(user) {
 }
 
 // Which vehicle-note fields feed which dropdown list (models/VehicleLookupOption.js).
+// Tire sizes and wheel offsets are plain text / number fields now (reference
+// only, never searched), so they no longer feed any list.
 const LOOKUP_OPTION_SOURCES = [
     { kind: "submodel", fields: ["submodel"] },
-    { kind: "tire-size", fields: ["frontTireSize", "rearTireSize"] },
-    { kind: "wheel-offset", fields: ["frontWheelOffset", "rearWheelOffset"] },
 ];
 const LOOKUP_OPTION_FIELDS = LOOKUP_OPTION_SOURCES.flatMap((s) => s.fields);
 
 /**
- * Makes sure every Submodel / Tire size / Wheel offset value that was just saved
- * on a vehicle is also a choice in the matching dropdown list.
+ * Makes sure the Submodel value that was just saved on a vehicle is also a
+ * choice in the Submodel dropdown list.
  *
  * This used to be done only by the browser, after the save finished, and failures
  * were swallowed — so a closed tab, a missed WebSocket message or a failed request
@@ -252,8 +255,11 @@ export async function saveVehicleNote({ kind, vehicleId, input: rawInput, custom
         }
         const frontOffset = normalizeOffset(frontWheelOffset, "Front wheel offset");
         const rearOffset = normalizeOffset(rearWheelOffset, "Rear wheel offset");
-        // What the vehicle held before this save — see rememberLookupOptions().
-        const previous = await VehicleNote.findById(vehicleId).select(LOOKUP_OPTION_FIELDS.join(" ")).lean();
+        // What the vehicle held before this save — see rememberLookupOptions() — plus its
+        // photo fields, so photos that this save replaces or removes can be deleted from disk.
+        const previous = await VehicleNote.findById(vehicleId)
+            .select([...LOOKUP_OPTION_FIELDS, "image", "beforeImage", "afterImage", "gallery"].join(" "))
+            .lean();
         const unset = {
             ...(customerField.clear && { customer: 1 }),
             ...(frontOffset === null && { frontWheelOffset: 1 }),
@@ -291,6 +297,9 @@ export async function saveVehicleNote({ kind, vehicleId, input: rawInput, custom
         );
         if (!vehicle) throw new SaveError(404, "Vehicle not found.");
         await rememberLookupOptions(vehicle, previous, user);
+        // Photos that were replaced or removed by this save no longer belong to the vehicle:
+        // delete their files (unless another vehicle shares the same photo). Never throws.
+        await deleteUnreferencedImages(removedImagePaths(previous, vehicle));
         return vehicle;
     }
 
