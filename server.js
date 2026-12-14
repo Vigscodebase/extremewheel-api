@@ -28,6 +28,7 @@ import Role from "./models/Role.js";
 import AppGuide from "./models/AppGuide.js";
 import RecentActivity from "./models/RecentActivity.js";
 import OeTireSize from "./models/OeTireSize.js";
+import RevokedToken from "./models/RevokedToken.js";
 
 // Middleware
 import { requireAuth, requirePermission, requireAnyPermission, requireAnyPage, loadAccess, hasPermission } from "./middleware/auth.js";
@@ -154,6 +155,8 @@ const initializeApp = async () => {
     try {
         await User.createIndexes();
         logToFile(`[DB] ✅ User unique indexes verified/created`);
+        await RevokedToken.createIndexes();
+        logToFile(`[DB] ✅ RevokedToken indexes verified/created`);
 
         if (typeof updateScraperConfigFile === 'function') {
             await updateScraperConfigFile();
@@ -380,6 +383,22 @@ authRouter.post("/refresh", requireAuth, async (req, res, next) => {
 authRouter.get("/me", requireAuth, async (req, res) => {
     const { name, email, role } = req.user;
     res.json({ user: { name, email, role } });
+});
+
+// Logout: marks THIS token as dead on the server, so a copy of it can never be reused.
+// Other devices / other logins of the same user are not affected.
+authRouter.post("/logout", requireAuth, async (req, res, next) => {
+    try {
+        const { jti, exp } = req.auth || {};
+        if (jti && exp) {
+            await RevokedToken.updateOne(
+                { jti },
+                { $setOnInsert: { expiresAt: new Date(exp * 1000) } },
+                { upsert: true }
+            );
+        }
+        res.json({ message: "Logged out." });
+    } catch (err) { next(err); }
 });
 
 // --- User Routes ---

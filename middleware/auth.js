@@ -1,6 +1,7 @@
 // middleware/auth.js
 import mongoose from "mongoose";
 import User from "../models/User.js";
+import RevokedToken from "../models/RevokedToken.js";
 import { signToken, verifyToken } from "../utils/jwt.js";
 import { ALL_PERMISSION_KEYS, ancestorsOf, isKnownPermission } from "../config/permissionCatalog.js";
 
@@ -8,9 +9,9 @@ import { ALL_PERMISSION_KEYS, ancestorsOf, isKnownPermission } from "../config/p
 
 const BEARER = /^Bearer\s+(\S+)$/i;
 
-const unauthorized = (res, message) => {
+const unauthorized = (res, message, code) => {
   res.set("WWW-Authenticate", 'Bearer realm="api"');
-  return res.status(401).json({ message });
+  return res.status(401).json({ message, ...(code ? { code } : {}) });
 };
 
 /**
@@ -42,13 +43,21 @@ export const requireAuth = async (req, res, next) => {
     let decoded;
     try {
       decoded = verifyToken(match[1]);
-    } catch {
-      return unauthorized(res, "Not authorized, token failed or expired.");
+    } catch (err) {
+      // "TOKEN_EXPIRED" lets the browser send the person to /login quietly, with no popup.
+      const code = err?.name === "TokenExpiredError" ? "TOKEN_EXPIRED" : undefined;
+      return unauthorized(res, "Not authorized, token failed or expired.", code);
     }
     const id = decoded?._id || decoded?.id;
     if (!id || !mongoose.isValidObjectId(id)) {
       return unauthorized(res, "Not authorized, token failed or expired.");
     }
+
+    // 2b. Was this exact token logged out? (POST /auth/logout writes its id here.)
+    if (decoded.jti && (await RevokedToken.exists({ jti: decoded.jti }))) {
+      return unauthorized(res, "Not authorized, you have been logged out.", "TOKEN_REVOKED");
+    }
+    req.auth = { jti: decoded.jti, exp: decoded.exp }; // used by POST /auth/logout
 
     /*
      * ============================================================

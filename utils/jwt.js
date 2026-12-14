@@ -32,7 +32,7 @@ const PUBLIC_KEY_PATH = process.env.JWT_PUBLIC_KEY_PATH || "/etc/extremewheel-se
  * stays logged in until they explicitly log out (which just clears
  * the token client-side).
  */
-// const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || "10m";
+const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || "12h";
 
 let privateKey;
 let publicKey;
@@ -57,7 +57,8 @@ function signToken(user) {
     privateKey,
     {
       algorithm: "RS256",
-      // expiresIn: JWT_EXPIRES_IN, // token expiry disabled — see note above
+      expiresIn: JWT_EXPIRES_IN,
+      jwtid: crypto.randomUUID(), // unique id per token, so logout can revoke just this one
     }
   );
 }
@@ -65,6 +66,7 @@ function signToken(user) {
 function verifyToken(token) {
   return jwt.verify(token, publicKey, {
     algorithms: ["RS256"], // Restrict token validation strictly to RS256
+    maxAge: JWT_EXPIRES_IN, // also kills old tokens that were issued without an `exp`
   });
 }
 

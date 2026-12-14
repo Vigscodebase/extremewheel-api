@@ -1,6 +1,7 @@
 node_modules
 *.log
 server.log
+/uploads
 
 # environment files — never commit real secrets, .env.example is the template
 .env
