@@ -1888,9 +1888,9 @@ plusSizeRouter.post("/search", async (req, res, next) => {
         // path here (in step with the matching frontend fields, also
         // commented out in pages/plussizeoptions.jsx) makes every search
         // fall back to the server's own defaults below, every time,
-        // matching the original spec: OE width/aspect/rim in, its
-        // own height range computed, then a straight match against
-        // oe_tiresize with no manual overrides. Re-enable by uncommenting
+        // matching the spec: OE width/aspect/rim in, its own height AND
+        // tread-width ranges computed, then a straight match against
+        // oe_tiresize (both ranges must be met) with no manual overrides. Re-enable by uncommenting
         // this destructure and the two blocks below once the frontend
         // fields are fixed to send `undefined` (not `0`/`""`) when empty.
         // const { targetRim, heightTolerancePct, treadTolerancePct, sortBy } = req.body;
@@ -1928,14 +1928,18 @@ plusSizeRouter.post("/search", async (req, res, next) => {
         const oeHeight = oeLimits.overallHeightIn;
         const oeTread = oeLimits.treadWidthIn;
 
-        // Step 2: only once the OE's own height range is known, query
-        // oe_tiresize for rows whose precomputed overallHeightIn falls
-        // between that lower and upper limit — an indexed range query
-        // against the library (see OeTireSize's {rim,overallHeightIn}
-        // index) instead of loading every row and computing tire math
+        // Step 2: once the OE's own height AND tread-width ranges are known,
+        // query oe_tiresize for rows that satisfy BOTH conditions:
+        //   1. precomputed overallHeightIn between the height lower/upper limit
+        //   2. precomputed treadWidthIn   between the tread  lower/upper limit
+        // A size is only suggested when both are met — failing either one
+        // drops it. It is still a plain range query against the library (the
+        // {rim,overallHeightIn} index narrows first, tread is checked on the
+        // survivors) instead of loading every row and computing tire math
         // per-candidate.
         const query = {
             overallHeightIn: { $gte: oeLimits.heightLowerLimitIn, $lte: oeLimits.heightUpperLimitIn },
+            treadWidthIn: { $gte: oeLimits.treadLowerLimitIn, $lte: oeLimits.treadUpperLimitIn },
             // Hidden: Tire Size Option is switched off, so OE rows that were synced
             // from its presets (source "tire-options") are never returned — for any
             // user, admin included. Remove this line to show them again.
@@ -1944,11 +1948,14 @@ plusSizeRouter.post("/search", async (req, res, next) => {
         // targetRim narrowing ("New rim") — see the note above.
         const targetRimNum = Number(targetRim);
         if (Number.isFinite(targetRimNum) && targetRimNum > 0) query.rim = targetRimNum;
-        const heightMatches = await OeTireSize.find(query).lean();
+        // Every row returned here is already inside BOTH the overall-height
+        // window and the tread-width window.
+        const toleranceMatches = await OeTireSize.find(query).lean();
 
-        // Step 3: tread width — diff vs the OE from the precomputed treadWidthIn (display + ranking only, NOT a filter)
-        // already stored on each candidate (no re-derivation needed).
-        const withinTolerance = heightMatches
+        // Step 3: diff vs the OE (height and tread) from the precomputed
+        // overallHeightIn / treadWidthIn already stored on each candidate (no
+        // re-derivation needed) — used for display and the "closest first" ranking.
+        const withinTolerance = toleranceMatches
             .map((c) => {
                 const heightDiffPct = ((c.overallHeightIn - oeHeight) / oeHeight) * 100;
                 const treadDiffPct = ((c.treadWidthIn - oeTread) / oeTread) * 100;
@@ -1965,14 +1972,12 @@ plusSizeRouter.post("/search", async (req, res, next) => {
                     treadDiffPct: Number(treadDiffPct.toFixed(3)),
                 };
             })
-            // TEMPORARILY DISABLED — tread width is NOT a filter. Per the spec the
-            // match is decided by the overall-height range (lower/upper limit)
-            // alone; tread width is still calculated and shown (and still feeds
-            // the "closest first" ranking below), but a size is never dropped for
-            // it. With this filter on, e.g. 305/35R20 (height -0.249%, well inside
-            // the +/-3% window) was hidden for a 265/55R17 OE because its tread was
-            // 15.094% off vs the 15% limit. Re-enable by uncommenting:
-            // .filter((r) => Math.abs(r.treadDiffPct) <= treadTolPct)
+            // Tread width is a real filter again: it is applied in the query
+            // above (treadWidthIn between the tread lower/upper limit), so a
+            // size is only suggested when BOTH its overall height and its tread
+            // width are inside the OE's windows. (e.g. 305/35R20 for a 265/55R17
+            // OE: height -0.249% is fine, but tread +15.094% is past the 15%
+            // limit, so it is no longer suggested.)
             .map((r) => ({
                 ...r,
                 // Percentage-difference ranking score: combined closeness to OE
