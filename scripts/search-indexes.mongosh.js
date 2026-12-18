@@ -24,6 +24,8 @@ db.vehiclenotes.createIndex({ customer: 1, createdAt: -1, _id: -1 }, { name: "vn
 db.vehiclenotes.createIndex({ searchTokens: 1, createdAt: -1, _id: -1 }, { name: "vn_search_tokens_idx" });
 // Modification checkboxes (Lifted / Lowered / Stock) — multikey
 db.vehiclenotes.createIndex({ modification: 1, createdAt: -1, _id: -1 }, { name: "vn_modification_created_idx" });
+// Accessories multi-select filter — multikey
+db.vehiclenotes.createIndex({ accessories: 1, createdAt: -1, _id: -1 }, { name: "vn_accessories_created_idx" });
 // text index — whole-word / stemmed fallback search.
 // Its fields changed (type removed; submodel, modification and description
 // added). MongoDB allows only ONE text index per collection and refuses to
@@ -42,6 +44,11 @@ db.vehiclenotes.createIndex(
     default_language: "english",
   }
 );
+
+// ------------------------------------------------- Vehicle Notes favorites (per user)
+db.vehiclefavorites.createIndex({ user: 1, vehicle: 1 }, { unique: true, name: "vf_user_vehicle_idx" });
+db.vehiclefavorites.createIndex({ user: 1, createdAt: -1 }, { name: "vf_user_created_idx" });
+db.vehiclefavorites.createIndex({ vehicle: 1 }, { name: "vf_vehicle_idx" });
 
 // ------------------------------------------------------------ Saved Comparisons
 db.savedcomparisons.createIndex({ createdAt: -1, _id: -1 }, { name: "sc_created_idx" });
@@ -76,4 +83,4 @@ db.users.createIndex(
   { name: "us_text_idx", weights: { name: 10, email: 5 }, default_language: "english" }
 );
 
-print("Search / pagination indexes are in place. Now run:  node scripts/backfillSearchTokens.js --force   (rebuilds Vehicle Notes tokens: type removed, submodel + modification added)");
+print("Search / pagination indexes are in place. Now run:  node scripts/backfillSearchTokens.js --force   (rebuilds Vehicle Notes tokens: type removed; submodel, modification + accessories added)");

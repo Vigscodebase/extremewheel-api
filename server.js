@@ -19,6 +19,7 @@ import rateLimit from "express-rate-limit";
 import User from "./models/User.js";
 import TireOption from "./models/TireOption.js";
 import VehicleNote, { MODIFICATION_OPTIONS } from "./models/VehicleNote.js";
+import VehicleFavorite from "./models/VehicleFavorite.js";
 import Customer from "./models/Customer.js";
 import SavedComparison from "./models/SavedComparison.js";
 import VehicleLookup from "./models/VehicleLookup.js";
@@ -720,7 +721,9 @@ const parseYearParam = (raw) => (/^\d{4}$/.test(cleanString(raw)) ? cleanString(
 
 // Which stored field each kind of suggestion (see /suggest below) points at.
 // "customer" is handled separately (applyCustomerPick): it is a lookup, not a field.
-const PICK_FIELDS = { vehicle: "name", make: "make", model: "model", submodel: "submodel", year: "year" };
+const PICK_FIELDS = { vehicle: "name", make: "make", model: "model", submodel: "submodel", year: "year", accessory: "accessories" };
+// Most accessories one filter request can carry (cleanString() caps the whole value at 120 characters anyway).
+const ACCESSORY_FILTER_MAX = 10;
 
 const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 // "equals this text", ignoring case and surrounding spaces.
@@ -734,6 +737,10 @@ function applyPickFilter(filters, field, text) {
     const wanted = text.trim();
     if (field === "year") {
         filters.year = { ...(filters.year || {}), $eq: wanted };
+    } else if (field === "accessories") {
+        // A picked accessory suggestion ADDS to whatever the accessory filter already requires.
+        const already = filters.accessories?.$all || [];
+        filters.accessories = { $all: [...already, exactMatch(wanted)] };
     } else if (typeof filters[field] === "string" && filters[field].trim().toLowerCase() !== wanted.toLowerCase()) {
         filters[field] = { $in: [] }; // dropdown says one make, suggestion another: nothing matches
     } else {
@@ -776,6 +783,22 @@ function vehicleListFilters(query, req) {
         params.modification = modification.join(",");
         filters.modification = { $in: modification };
     }
+    // Accessories multi-select (?accessories=Bull Bar,Winch): a vehicle matches when it
+    // has EVERY ticked accessory, so each extra choice narrows the list (unlike the
+    // Modification boxes, where a vehicle has at most one or two of the choices).
+    // Names never contain commas (see normalizeLookupOptionValue), so a comma is a safe separator.
+    const rawAccessories = typeof query.accessories === "string" ? query.accessories.slice(0, ACCESSORY_FILTER_MAX * 70) : "";
+    const accessories = [...new Map(
+        rawAccessories
+            .split(",")
+            .map((v) => normalizeLookupOptionValue("accessory", v))
+            .filter(Boolean)
+            .map((v) => [v.toLowerCase(), v])
+    ).values()].slice(0, ACCESSORY_FILTER_MAX);
+    if (accessories.length) {
+        params.accessories = accessories.join(",");
+        filters.accessories = { $all: accessories };
+    }
     const yearFrom = parseYearParam(query.yearFrom);
     const yearTo = parseYearParam(query.yearTo);
     if (yearFrom || yearTo) {
@@ -785,6 +808,17 @@ function vehicleListFilters(query, req) {
     }
     return { params, filters };
 }
+
+// --- Favorites ---------------------------------------------------------------
+// Each user marks their own favorite vehicles (models/VehicleFavorite.js, saved in
+// MongoDB — no cookie / session / localStorage). The list shows a user's favorites
+// first, then everything else, each group newest first.
+const FAVORITES_MAX = 1000; // keeps the "favorites first" lookup small and fast
+
+const favoriteVehicleIds = async (userId) => {
+    const rows = await VehicleFavorite.find({ user: userId }).sort({ createdAt: -1 }).limit(FAVORITES_MAX).select("vehicle").lean();
+    return rows.map((r) => r.vehicle);
+};
 
 // Paginated + searchable vehicle list (cursor based — see utils/pagination.js).
 // GET /vehicle-notes/page?q=&make=&model=&type=&customer=&yearFrom=&yearTo=&limit=10&cursor=...
@@ -819,9 +853,12 @@ vehicleNoteRouter.get("/page", pageRoute(async (req, res) => {
     // const customerIds = await matchingCustomerIds(req, q, exact);
     const customerIds = [];
     const staff = canViewCustomers(req);
+    const favoriteIds = await favoriteVehicleIds(req.user._id);
+    const favoriteSet = new Set(favoriteIds.map(String));
     const result = await keysetPage({
         Model: VehicleNote,
         scope: "vehicle-notes",
+        pinnedIds: favoriteIds, // this user's favorites come first
         userId: req.user._id,
         q,
         exact,
@@ -834,6 +871,7 @@ vehicleNoteRouter.get("/page", pageRoute(async (req, res) => {
         populate: staff ? [["customer", "fullName email phone"]] : [],
         withTotal: true,
     });
+    result.items = result.items.map((v) => ({ ...v, isFavorite: favoriteSet.has(String(v._id)) }));
     res.json(result);
 }));
 
@@ -843,14 +881,15 @@ vehicleNoteRouter.get("/suggest", pageRoute(async (req, res) => {
     const suggestions = await suggest({
         Model: VehicleNote,
         q,
-        select: "name make model submodel year",
-        caps: { make: 2, model: 2, submodel: 2, year: 2 },
+        select: "name make model submodel year accessories",
+        caps: { make: 2, model: 2, submodel: 2, year: 2, accessory: 3 },
         candidates: (v) => [
             { text: v.name, kind: "vehicle" },
             { text: v.make, kind: "make" },
             { text: v.model, kind: "model" },
             { text: v.submodel, kind: "submodel" },
             { text: v.year, kind: "year" },
+            ...(v.accessories || []).map((a) => ({ text: a, kind: "accessory" })),
         ],
         // HIDDEN: customer-name suggestions (customer search is switched off).
         // extra: canViewCustomers(req) ? () => customerSuggestions(q) : undefined,
@@ -902,6 +941,7 @@ vehicleNoteRouter.get("/:id", async (req, res, next) => {
             .populate("customer", "fullName email phone")
             .lean();
         if (!vehicle) return res.status(404).json({ message: "Vehicle not found." });
+        vehicle.isFavorite = Boolean(await VehicleFavorite.exists({ user: req.user._id, vehicle: vehicle._id }));
 
         const canSeeInternal = req.user.role === "staff" || req.user.role === "admin";
         if (!canSeeInternal) {
@@ -1012,6 +1052,33 @@ vehicleNoteRouter.put("/:id", requireAuth, requirePermission("vehicle-notes.edit
     } catch (err) { next(err); }
 });
 
+// --- Favorite on / off (per signed-in user) ---------------------------------
+// Anyone who can open Vehicle Notes can favorite a vehicle: it only changes their own
+// list order, never the vehicle, so it needs no add / edit permission. Both calls are
+// idempotent (marking twice, or un-marking something that isn't marked, is fine), so a
+// double click or a retried request can't produce an error or a duplicate.
+vehicleNoteRouter.put("/:id/favorite", async (req, res, next) => {
+    try {
+        if (!mongoose.isValidObjectId(req.params.id) || !(await VehicleNote.exists({ _id: req.params.id }))) {
+            return res.status(404).json({ message: "Vehicle not found." });
+        }
+        const key = { user: req.user._id, vehicle: req.params.id };
+        if (!(await VehicleFavorite.exists(key)) && (await VehicleFavorite.countDocuments({ user: req.user._id })) >= FAVORITES_MAX) {
+            return res.status(400).json({ message: `You can have at most ${FAVORITES_MAX} favorite vehicles. Remove one first.` });
+        }
+        await VehicleFavorite.updateOne(key, { $setOnInsert: key }, { upsert: true });
+        res.json({ vehicleId: String(req.params.id), isFavorite: true });
+    } catch (err) { next(err); }
+});
+
+vehicleNoteRouter.delete("/:id/favorite", async (req, res, next) => {
+    try {
+        if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ message: "Vehicle not found." });
+        await VehicleFavorite.deleteOne({ user: req.user._id, vehicle: req.params.id });
+        res.json({ vehicleId: String(req.params.id), isFavorite: false });
+    } catch (err) { next(err); }
+});
+
 // --- Internal staff notes & comments ---
 // Part of the internal content-management layer for Vehicle Notes: any
 // authenticated staff/admin user with vehicle-notes access can leave a
@@ -1118,6 +1185,8 @@ vehicleNoteRouter.delete("/:id", requireAuth, requirePermission("vehicle-notes.d
     try {
         const vehicle = await VehicleNote.findByIdAndDelete(req.params.id);
         if (!vehicle) return res.status(404).json({ message: "Vehicle not found." });
+        // Nobody can favorite a vehicle that no longer exists: drop everyone's marks on it.
+        await VehicleFavorite.deleteMany({ vehicle: vehicle._id });
         // Delete the vehicle's photo files too (image, before, after, gallery). A file that
         // another vehicle still references is kept; this never throws (a leftover file is harmless).
         await deleteUnreferencedImages([...collectImagePaths(vehicle)]);
@@ -1511,8 +1580,8 @@ vehicleLookupRouter.get("/years", async (req, res, next) => {
     } catch (err) { next(err); }
 });
 
-// Submodel / Tire size / Wheel offset dropdown lists (see models/VehicleLookupOption.js).
-// GET /vehicle-lookup/options?kind=submodel|tire-size|wheel-offset -> { options: [...] }
+// Submodel / Tire size / Wheel offset / Accessory dropdown lists (see models/VehicleLookupOption.js).
+// GET /vehicle-lookup/options?kind=submodel|tire-size|wheel-offset|accessory -> { options: [...] }
 // Readable by the same roles as the Year list above.
 vehicleLookupRouter.get("/options", async (req, res, next) => {
     try {
@@ -1586,8 +1655,10 @@ vehicleLookupRouter.post("/quick-add-option", requireStaffOrAdminOnly, async (re
         if (!isLookupOptionKind(kind)) return res.status(400).json({ message: "Unknown list." });
         const value = normalizeLookupOptionValue(kind, req.body?.value);
         if (!value) return res.status(400).json({ message: "That value isn't valid for this list." });
-        await quickAddVehicleLookupOption(kind, value);
-        res.json({ ok: true, value });
+        // For accessories the stored value can differ in case from what was typed
+        // ("bull bar" -> the existing "Bull Bar"): hand the stored one back.
+        const stored = await quickAddVehicleLookupOption(kind, value);
+        res.json({ ok: true, value: stored || value });
     } catch (err) { next(err); }
 });
 
@@ -2525,8 +2596,11 @@ const REPORT_EXPORTERS = {
             { key: "type", label: "Type" },
             { key: "submodel", label: "Submodel" },
             { key: (r) => (r.modification || []).join(", "), label: "Modification" },
+            { key: (r) => (r.accessories || []).join(", "), label: "Accessories" },
             { key: "frontTireSize", label: "Front Tire Size" },
             { key: "rearTireSize", label: "Rear Tire Size" },
+            { key: "frontWheelSize", label: "Front Wheel Size" },
+            { key: "rearWheelSize", label: "Rear Wheel Size" },
             { key: "frontWheelOffset", label: "Front Wheel Offset" },
             { key: "rearWheelOffset", label: "Rear Wheel Offset" },
             { key: "description", label: "Description" },

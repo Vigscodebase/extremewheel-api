@@ -75,6 +75,10 @@ const afterCursor = (cur) => {
  * @param {string}   [o.select]
  * @param {Array}    [o.populate]   [[path, fields], ...]
  * @param {boolean}  [o.withTotal]  add a cheap estimated total (only sensible when nothing is filtered)
+ * @param {Array}    [o.pinnedIds]  _ids that must come FIRST (the signed-in user's favorites). The list is then two
+ *                                  runs of the same newest-first order: the pinned rows, then everything else.
+ *                                  The cursor remembers which run it is in (`s`: 0 = pinned, 1 = the rest), so
+ *                                  paging stays exact across the boundary. Search and filters apply to both runs.
  */
 export async function keysetPage({
   Model,
@@ -90,15 +94,21 @@ export async function keysetPage({
   select,
   populate = [],
   withTotal = false,
+  pinnedIds = [],
 }) {
   const terms = queryTerms(q, { exact });
   const ctx = { scope, userId: String(userId), fp: fingerprintOf({ ...params, q: terms.join(" ") }) };
   const cur = cursor ? decodeCursor(cursor, ctx) : null;
   const hasFilters = Object.keys(filters).length > 0;
 
-  const run = async (mode) => {
+  const pinned = pinnedIds.length ? pinnedIds : null;
+  const pinnedSet = pinned ? new Set(pinned.map(String)) : null;
+
+  // One query: `seg` 0 = the pinned rows, 1 = all the others (ignored when nothing is pinned).
+  const run = async (mode, seg, after, take) => {
     const and = [];
     if (hasFilters) and.push(filters);
+    if (pinned) and.push(seg === 0 ? { _id: { $in: pinned } } : { _id: { $nin: pinned } });
     if (terms.length) {
       if (mode === "text") and.push({ $text: { $search: q } });
       else {
@@ -106,38 +116,57 @@ export async function keysetPage({
         and.push(searchAlso.length ? { $or: [tokenClause, ...searchAlso] } : tokenClause);
       }
     }
-    if (cur) and.push(afterCursor(cur));
+    if (after) and.push(afterCursor(after));
 
     let query = Model.find(and.length ? { $and: and } : {})
       .sort({ createdAt: -1, _id: -1 })
-      .limit(limit + 1); // one extra row tells us whether there is a next page without a count()
+      .limit(take);
     if (select) query = query.select(select);
     for (const [path, fields] of populate) query = query.populate(path, fields);
 
-    let rows;
     try {
-      rows = await query.lean();
+      return await query.lean();
     } catch (err) {
       // The text pass is only a best-effort fallback for an otherwise empty
       // result (and needs the text index from scripts/search-indexes.mongosh.js),
       // so if it fails the list just stays empty instead of turning into a 500.
       if (mode !== "text") throw err;
       logToFile(`[Pagination] ${scope}: text search fallback failed (${err.message}). Is the text index created?`);
-      rows = [];
+      return [];
+    }
+  };
+
+  const page = async (mode) => {
+    // one extra row tells us whether there is a next page without a count()
+    let rows;
+    if (pinned && cur?.s !== 1) {
+      // Still in (or starting) the pinned run; if it runs out mid-page, the rest of the page is filled from the start of the other run.
+      rows = await run(mode, 0, cur, limit + 1);
+      if (rows.length < limit + 1) rows = rows.concat(await run(mode, 1, null, limit + 1 - rows.length));
+    } else {
+      rows = await run(mode, 1, cur, limit + 1);
     }
 
     const hasMore = rows.length > limit;
     const items = hasMore ? rows.slice(0, limit) : rows;
     const last = items[items.length - 1];
     const nextCursor = hasMore
-      ? encodeCursor({ t: new Date(last.createdAt).getTime(), i: String(last._id), m: mode }, ctx)
+      ? encodeCursor(
+        {
+          t: new Date(last.createdAt).getTime(),
+          i: String(last._id),
+          m: mode,
+          ...(pinnedSet && { s: pinnedSet.has(String(last._id)) ? 0 : 1 }),
+        },
+        ctx
+      )
       : null;
     return { items, hasMore, nextCursor, mode };
   };
 
   // A cursor remembers which strategy produced it, so page 2 continues page 1's.
-  let result = await run(cur?.m === "text" ? "text" : "tokens");
-  if (!cur && result.items.length === 0 && terms.length > 0) result = await run("text");
+  let result = await page(cur?.m === "text" ? "text" : "tokens");
+  if (!cur && result.items.length === 0 && terms.length > 0) result = await page("text");
 
   return {
     items: result.items,

@@ -3,7 +3,7 @@
 //  - the route handlers' inline fallback (when Redis is unavailable),
 // so both produce exactly the same result.
 import crypto from "crypto";
-import VehicleNote, { MODIFICATION_OPTIONS } from "../models/VehicleNote.js";
+import VehicleNote, { MODIFICATION_OPTIONS, ACCESSORIES_MAX_COUNT, WHEEL_SIZE_MAX_LENGTH } from "../models/VehicleNote.js";
 import { externalizeVehicleImages } from "../utils/vehicleImageStore.js";
 import { deleteUnreferencedImages, removedImagePaths } from "../utils/vehicleNoteImages.js";
 import { modelYearProblem } from "../utils/modelYear.js";
@@ -71,6 +71,43 @@ export function normalizeTireSize(raw) {
     return text;
 }
 
+/**
+ * Wheel (rim) size is a free-text, reference-only note, stored as typed:
+ * "17x9", "17 x 9", "20X10". Control characters are dropped and runs of
+ * whitespace collapsed. undefined = not sent (leave as is), empty -> "".
+ */
+export function normalizeWheelSize(raw) {
+    if (raw === undefined || raw === null) return undefined;
+    const text = String(raw).replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
+    if (text.length > WHEEL_SIZE_MAX_LENGTH) {
+        throw new SaveError(400, `Wheel size must be ${WHEEL_SIZE_MAX_LENGTH} characters or fewer.`);
+    }
+    return text;
+}
+
+/**
+ * The accessories picked for a vehicle: every name is cleaned like a list entry
+ * (see normalizeLookupOptionValue), duplicates are dropped ignoring case, and at
+ * most ACCESSORIES_MAX_COUNT are kept. undefined = not sent (leave as is); an
+ * empty array clears them.
+ */
+export function normalizeAccessories(raw) {
+    if (raw === undefined) return undefined;
+    const list = Array.isArray(raw) ? raw : [];
+    const seen = new Set();
+    const out = [];
+    for (const item of list) {
+        const value = normalizeLookupOptionValue("accessory", item);
+        if (!value || seen.has(value.toLowerCase())) continue;
+        seen.add(value.toLowerCase());
+        out.push(value);
+    }
+    if (out.length > ACCESSORIES_MAX_COUNT) {
+        throw new SaveError(400, `A vehicle can have at most ${ACCESSORIES_MAX_COUNT} accessories.`);
+    }
+    return out;
+}
+
 /** Wheel offset in mm. "" / null clears it (null), undefined = not sent. */
 export function normalizeOffset(raw, label) {
     if (raw === undefined) return undefined;
@@ -97,12 +134,14 @@ export function pickVehicleInput(body) {
     const {
         name, make, type, model, year, image, beforeImage, afterImage, gallery,
         offsetNotes, existingSpec, upgradedSpec, eventDate, staffNotes,
-        submodel, frontTireSize, rearTireSize, frontWheelOffset, rearWheelOffset, modification, description,
+        submodel, frontTireSize, rearTireSize, frontWheelSize, rearWheelSize, frontWheelOffset, rearWheelOffset,
+        modification, accessories, description,
     } = body || {};
     return {
         name, make, type, model, year, image, beforeImage, afterImage, gallery,
         offsetNotes, existingSpec, upgradedSpec, eventDate, staffNotes,
-        submodel, frontTireSize, rearTireSize, frontWheelOffset, rearWheelOffset, modification, description,
+        submodel, frontTireSize, rearTireSize, frontWheelSize, rearWheelSize, frontWheelOffset, rearWheelOffset,
+        modification, accessories, description,
     };
 }
 
@@ -117,6 +156,9 @@ export function validateVehicleInput(input) {
     try {
         normalizeTireSize(input.frontTireSize);
         normalizeTireSize(input.rearTireSize);
+        normalizeWheelSize(input.frontWheelSize);
+        normalizeWheelSize(input.rearWheelSize);
+        normalizeAccessories(input.accessories);
         normalizeOffset(input.frontWheelOffset, "Front wheel offset");
         normalizeOffset(input.rearWheelOffset, "Rear wheel offset");
         return "";
@@ -218,9 +260,12 @@ export async function saveVehicleNote({ kind, vehicleId, input: rawInput, custom
             submodel: cleanText(rest.submodel, 80),
             frontTireSize: normalizeTireSize(rest.frontTireSize),
             rearTireSize: normalizeTireSize(rest.rearTireSize),
+            frontWheelSize: normalizeWheelSize(rest.frontWheelSize),
+            rearWheelSize: normalizeWheelSize(rest.rearWheelSize),
             ...(frontOffset !== null && frontOffset !== undefined && { frontWheelOffset: frontOffset }),
             ...(rearOffset !== null && rearOffset !== undefined && { rearWheelOffset: rearOffset }),
             modification: normalizeModification(rest.modification) || [],
+            accessories: normalizeAccessories(rest.accessories) || [],
             description,
             image: rest.image,
             beforeImage: rest.beforeImage,
@@ -241,7 +286,8 @@ export async function saveVehicleNote({ kind, vehicleId, input: rawInput, custom
     if (kind === "update") {
         const {
             name, make, type, model, year, image, beforeImage, afterImage, gallery, offsetNotes, existingSpec, upgradedSpec, eventDate,
-            submodel, frontTireSize, rearTireSize, frontWheelOffset, rearWheelOffset, modification, description,
+            submodel, frontTireSize, rearTireSize, frontWheelSize, rearWheelSize, frontWheelOffset, rearWheelOffset,
+            modification, accessories, description,
         } = input;
 
         // The card shows "Updated <date>" only once the description really
@@ -278,9 +324,12 @@ export async function saveVehicleNote({ kind, vehicleId, input: rawInput, custom
                 ...(submodel !== undefined && { submodel: cleanText(submodel, 80) }),
                 ...(frontTireSize !== undefined && { frontTireSize: normalizeTireSize(frontTireSize) }),
                 ...(rearTireSize !== undefined && { rearTireSize: normalizeTireSize(rearTireSize) }),
+                ...(frontWheelSize !== undefined && { frontWheelSize: normalizeWheelSize(frontWheelSize) }),
+                ...(rearWheelSize !== undefined && { rearWheelSize: normalizeWheelSize(rearWheelSize) }),
                 ...(typeof frontOffset === "number" && { frontWheelOffset: frontOffset }),
                 ...(typeof rearOffset === "number" && { rearWheelOffset: rearOffset }),
                 ...(modification !== undefined && { modification: normalizeModification(modification) }),
+                ...(accessories !== undefined && { accessories: normalizeAccessories(accessories) }),
                 ...(nextDescription !== undefined && { description: nextDescription }),
                 ...(descriptionChanged && { descriptionUpdatedAt: new Date() }),
                 ...(image !== undefined && { image }),

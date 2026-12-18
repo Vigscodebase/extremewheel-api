@@ -3,7 +3,7 @@ import VehicleLookup from "../models/VehicleLookup.js";
 import VehicleLookupYear from "../models/VehicleLookupYear.js";
 import VehicleLookupMake from "../models/VehicleLookupMake.js";
 import VehicleLookupOption, { VEHICLE_LOOKUP_OPTION_KINDS } from "../models/VehicleLookupOption.js";
-import VehicleNote from "../models/VehicleNote.js";
+import VehicleNote, { ACCESSORY_MAX_LENGTH } from "../models/VehicleNote.js";
 import { invalidatePrefix } from "../config/redis.js";
 import logToFile from "../logger.js";
 import { isValidModelYear } from "./modelYear.js";
@@ -271,7 +271,7 @@ export async function deleteVehicleLookupType(make, model, type) {
 }
 
 
-// --- Submodel / Tire size / Wheel offset dropdown lists --------------------
+// --- Submodel / Tire size / Wheel offset / Accessory dropdown lists --------
 // See models/VehicleLookupOption.js. Same rules as the Year list: staff and admin
 // grow and prune it (enforced on the routes), values already saved on vehicle
 // notes are never touched by a delete.
@@ -285,12 +285,19 @@ export const isLookupOptionKind = (kind) => VEHICLE_LOOKUP_OPTION_KINDS.includes
  *   submodel     -> trimmed text, max 80 characters
  *   tire-size    -> "205/55R16" | "205-55-16" -> "205 55 16" (width 105-495, aspect 20-95, rim 10-30)
  *   wheel-offset -> whole number of mm between -200 and 200, as text ("-12")
+ *   accessory    -> trimmed text, runs of spaces collapsed, no commas (the list filter sends
+ *                   them comma-separated), max ACCESSORY_MAX_LENGTH characters
  */
 export function normalizeLookupOptionValue(kind, raw) {
   const text = typeof raw === "string" || typeof raw === "number" ? String(raw).trim() : "";
   if (!text) return null;
 
   if (kind === "submodel") return text.slice(0, 80);
+
+  if (kind === "accessory") {
+    const clean = text.replace(/[\u0000-\u001f\u007f,]/g, " ").replace(/\s+/g, " ").trim().slice(0, ACCESSORY_MAX_LENGTH).trim();
+    return clean || null;
+  }
 
   if (kind === "tire-size") {
     const nums = text.match(/\d+/g) || [];
@@ -311,7 +318,7 @@ export function normalizeLookupOptionValue(kind, raw) {
 // Numeric order for sizes / offsets (205 55 16 before 225 45 17; -12 before 5),
 // alphabetical for submodels.
 function compareLookupOptions(kind, a, b) {
-  if (kind === "submodel") return String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: "base" });
+  if (kind === "submodel" || kind === "accessory") return String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: "base" });
   if (kind === "wheel-offset") return Number(a) - Number(b);
   const pa = String(a).split(" ").map(Number);
   const pb = String(b).split(" ").map(Number);
@@ -327,10 +334,24 @@ export async function listVehicleLookupOptions(kind) {
   return values.filter(Boolean).sort((a, b) => compareLookupOptions(kind, a, b));
 }
 
-/** Adds one value to a list; adding one that exists is a harmless no-op. */
+const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * Adds one value to a list; adding one that exists is a harmless no-op.
+ * Resolves to the value as stored. For accessories the match ignores case, so adding
+ * "bull bar" when "Bull Bar" exists returns (and keeps) "Bull Bar" instead of
+ * creating a near-duplicate.
+ */
 export async function quickAddVehicleLookupOption(kind, value) {
+  if (kind === "accessory") {
+    const existing = await VehicleLookupOption.findOne({ kind, value: { $regex: `^${escapeRegExp(value)}$`, $options: "i" } })
+      .select("value")
+      .lean();
+    if (existing) return existing.value;
+  }
   await VehicleLookupOption.updateOne({ kind, value }, { $setOnInsert: { kind, value } }, { upsert: true });
   await invalidatePrefix("vehicle-lookup:");
+  return value;
 }
 
 /** Removes one value from a list. Resolves to how many were removed (0 = not found). */

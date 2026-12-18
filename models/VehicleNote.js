@@ -6,6 +6,13 @@ const { Schema, model } = mongoose;
 // The only values `modification` accepts (also used by the list filter).
 export const MODIFICATION_OPTIONS = ["lifted", "lowered", "stock"];
 
+// Accessories are picked from the managed list (VehicleLookupOption, kind
+// "accessory"). Keep these limits in sync with services/vehicleNoteSaveService.js
+// and normalizeLookupOptionValue() in utils/vehicleLookupImporter.js.
+export const ACCESSORY_MAX_LENGTH = 60;
+export const ACCESSORIES_MAX_COUNT = 30;
+export const WHEEL_SIZE_MAX_LENGTH = 20;
+
 const vehicleNoteSchema = new Schema(
   {
     name: {
@@ -55,12 +62,24 @@ const vehicleNoteSchema = new Schema(
     // TIRE_SIZE_MAX_LENGTH in services/vehicleNoteSaveService.js.
     frontTireSize: { type: String, default: "", trim: true, maxlength: 30 },
     rearTireSize: { type: String, default: "", trim: true, maxlength: 30 },
+    // Wheel (rim) size, free text, stored as typed: "17x9", "17 x 9", "20x10"...
+    // Reference only (never searched). Keep WHEEL_SIZE_MAX_LENGTH in sync with the client.
+    frontWheelSize: { type: String, default: "", trim: true, maxlength: WHEEL_SIZE_MAX_LENGTH },
+    rearWheelSize: { type: String, default: "", trim: true, maxlength: WHEEL_SIZE_MAX_LENGTH },
     // Wheel offset (ET) in millimetres; negative values are normal on lifted trucks.
     frontWheelOffset: { type: Number, min: -200, max: 200 },
     rearWheelOffset: { type: Number, min: -200, max: 200 },
     // Predefined checkbox choices. Stored lower-case; the UI shows the labels.
     modification: {
       type: [{ type: String, enum: MODIFICATION_OPTIONS }],
+      default: [],
+    },
+    // Accessories fitted to the vehicle (multi-select): the names picked from the
+    // managed Accessories list, stored as text so a note keeps its accessories even
+    // after one is deleted from the list. No commas (the list filter sends them
+    // comma-separated), no duplicates.
+    accessories: {
+      type: [{ type: String, trim: true, maxlength: ACCESSORY_MAX_LENGTH }],
       default: [],
     },
     // Free-text description shown (4-line excerpt) on the list card.
@@ -161,8 +180,8 @@ const vehicleNoteSchema = new Schema(
 // the tokens on purpose (hundreds of words would bloat the index) — it is
 // covered by the text index below, which is the whole-word fallback.
 vehicleNoteSchema.plugin(searchTokensPlugin, {
-  watch: ["name", "make", "model", "submodel", "year", "modification"],
-  fields: (get) => [get("name"), get("make"), get("model"), get("submodel"), get("year"), get("modification")],
+  watch: ["name", "make", "model", "submodel", "year", "modification", "accessories"],
+  fields: (get) => [get("name"), get("make"), get("model"), get("submodel"), get("year"), get("modification"), get("accessories")],
 });
 
 // Default list order + cursor seek.
@@ -175,6 +194,8 @@ vehicleNoteSchema.index({ year: 1, createdAt: -1, _id: -1 }, { name: "vn_year_cr
 vehicleNoteSchema.index({ customer: 1, createdAt: -1, _id: -1 }, { name: "vn_customer_created_idx" });
 // Modification (Lifted / Lowered / Stock) checkbox filter — multikey.
 vehicleNoteSchema.index({ modification: 1, createdAt: -1, _id: -1 }, { name: "vn_modification_created_idx" });
+// Accessories multi-select filter (?accessories=Bull Bar,Winch) — multikey.
+vehicleNoteSchema.index({ accessories: 1, createdAt: -1, _id: -1 }, { name: "vn_accessories_created_idx" });
 // Multikey type-ahead search.
 vehicleNoteSchema.index({ searchTokens: 1, createdAt: -1, _id: -1 }, { name: "vn_search_tokens_idx" });
 // MongoDB text index: whole-word / stemmed fallback when no prefix matches.

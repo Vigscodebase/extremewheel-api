@@ -11,6 +11,7 @@ const { Schema, model } = mongoose;
 //   kind "submodel"     -> the Submodel dropdown            e.g. "BASE", "TYPE-S"
 //   kind "tire-size"    -> Front AND Rear tire size         e.g. "205 55 16"
 //   kind "wheel-offset" -> Front AND Rear wheel offset (mm) e.g. "35", "-12"
+//   kind "accessory"    -> the Accessories multi-select      e.g. "Bull Bar", "Winch"
 //
 // Front and rear share one list on purpose: a size or offset that exists for the
 // front axle is almost always wanted for the rear one too, so adding it once makes
@@ -19,7 +20,7 @@ const { Schema, model } = mongoose;
 //
 // Values are stored as strings in their canonical form (see
 // normalizeLookupOptionValue in utils/vehicleLookupImporter.js).
-export const VEHICLE_LOOKUP_OPTION_KINDS = ["submodel", "tire-size", "wheel-offset"];
+export const VEHICLE_LOOKUP_OPTION_KINDS = ["submodel", "tire-size", "wheel-offset", "accessory"];
 
 const vehicleLookupOptionSchema = new Schema(
   {

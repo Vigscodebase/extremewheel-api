@@ -26,7 +26,7 @@ export const EXACT = "="; // marks a whole-word token
 export const MAX_WORD = 30; // longer words are compared on their first 30 characters
 export const MIN_TYPED = 2; // a lone typed word shorter than this isn't searched (too broad)
 export const MAX_PREFIX = 15; // longer words are indexed up to this many characters
-const MAX_TOKENS = 300; // hard cap per document, keeps the index small
+const MAX_TOKENS = 600; // hard cap per document, keeps the index small (a vehicle with many accessories needs the room)
 const MAX_QUERY_WORDS = 6;
 
 const normalize = (value) =>
